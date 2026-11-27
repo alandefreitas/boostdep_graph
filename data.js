@@ -1,5 +1,5 @@
 window.BOOSTDEP_DATA = {
-"stamp":{"boostCommit":"c19cd5d20d","boostDate":"2026-11-19","generated":"2026-11-19"},
+"stamp":{"boostCommit":"1d5dc94745","boostDate":"2026-11-27","generated":"2026-11-27"},
 "modules":[
 {"id":"accumulators","name":"Accumulators","level":18,"cxxstd":"03","cxxstdInferred":false,"authors":["Eric Niebler"],"description":"Framework for incremental calculation, and collection of statistical accumulators.","categories":["Math"],"buildable":false,"tool":false,"proposed":false,"deprecated":false,"stdAlternatives":[]},
 {"id":"algorithm","name":"Algorithm","level":10,"cxxstd":"03","cxxstdInferred":false,"authors":["Marshall Clow"],"description":"A collection of useful generic algorithms.","categories":["Algorithms"],"buildable":false,"tool":false,"proposed":false,"deprecated":false,"stdAlternatives":["<algorithm>"]},
@@ -674,7 +674,6 @@ window.BOOSTDEP_DATA = {
 {"from":"exception","to":"json","kind":"test"},
 {"from":"exception","to":"thread","kind":"test"},
 {"from":"fiber","to":"asio","kind":"example"},
-{"from":"fiber","to":"atomic","kind":"example"},
 {"from":"fiber","to":"system","kind":"example"},
 {"from":"fiber","to":"throw_exception","kind":"example"},
 {"from":"fiber","to":"utility","kind":"example"},
@@ -689,7 +688,6 @@ window.BOOSTDEP_DATA = {
 {"from":"fiber","to":"intrusive","kind":"lib"},
 {"from":"fiber","to":"predef","kind":"lib"},
 {"from":"fiber","to":"smart_ptr","kind":"lib"},
-{"from":"fiber","to":"atomic","kind":"test"},
 {"from":"fiber","to":"chrono","kind":"test"},
 {"from":"fiber","to":"function","kind":"test"},
 {"from":"fiber","to":"test","kind":"test"},
