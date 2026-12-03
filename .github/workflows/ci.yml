@@ -4,14 +4,14 @@ on:
   schedule:
     - cron: "0 1 * * *"
 
+  # Every branch is tested; only the default branch commits generated data (see the Commit steps).
   push:
     branches:
-      - develop
-      - master
-      - main
+      - '**'
     paths-ignore:
       - 'libs/**'
       - 'data.js'
+      - 'data/**'
 
   pull_request:
     branches:
@@ -52,6 +52,7 @@ jobs:
         run: |
           python -m unittest discover -s tests
           node --test tests/*.test.mjs
+          python releases.py --check
 
       - name: Boost Clone
         uses: ./.github/actions/boost_clone
@@ -83,7 +84,7 @@ jobs:
         run: echo "is-auto-commit=true" >> $GITHUB_ENV
 
       - name: Commit
-        if: github.event_name != 'pull_request' && env.is-auto-commit != 'true'
+        if: github.event_name != 'pull_request' && env.is-auto-commit != 'true' && github.ref_name == github.event.repository.default_branch
         run: |
           if [ -z "$(git status --porcelain data.js libs)" ]; then
             exit 0
@@ -95,4 +96,23 @@ jobs:
           git config --global user.email "$git_email"
           git add data.js libs
           git commit -m "Update Pages ($cur_date)"
+          git push
+
+      - name: Render new releases
+        run: |
+          python releases.py -v --boost-dir boost-release --boostdep ./boost/dist/bin/boostdep
+
+      - name: Commit releases
+        if: github.event_name != 'pull_request' && env.is-auto-commit != 'true' && github.ref_name == github.event.repository.default_branch
+        run: |
+          if [ -z "$(git status --porcelain data)" ]; then
+            exit 0
+          fi
+          labels=$(git status --porcelain data | awk '{print $NF}' | xargs -n1 basename | grep -E '^[0-9]+\.[0-9]+\.js$' | sed 's/\.js$//' | sort -V | paste -sd, - | sed 's/,/, /g')
+          git_author=$(git log -n 1 --format='%an')
+          git_email=$(git log -n 1 --format='%ae')
+          git config --global user.name "$git_author"
+          git config --global user.email "$git_email"
+          git add data
+          git commit -m "Update Pages: Boost $labels"
           git push
