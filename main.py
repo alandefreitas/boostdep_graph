@@ -8,6 +8,7 @@ stubs that keep old per-library links working.  Standard library only.
 """
 
 import argparse
+import hashlib
 import html
 import importlib.util
 import json
@@ -17,6 +18,14 @@ import subprocess
 import sys
 import urllib.parse
 from datetime import date
+
+# Version of the data.js format and content.  DATA_VERSION_HASH is the hash of
+# the data structure (see shape_hash) at that version.  The rule: when the
+# structure changes, the hash changes and the generator fails; then set
+# DATA_VERSION_HASH to the new value and bump DATA_VERSION together.  Bump
+# DATA_VERSION alone for value-only changes that must re-render old releases.
+DATA_VERSION = 1
+DATA_VERSION_HASH = "8704be8c57a2"
 
 CXXSTD_ORDER = ['98', '03', '11', '14', '17', '20', '23']
 
@@ -236,7 +245,7 @@ def read_meta(boost_root, module_id):
         return module_meta(json.load(f), module_id)
 
 
-def git_stamp(boost_root, today=None):
+def git_stamp(boost_root, today=None, ref='develop', version='develop'):
     cmd = ['git', '-C', boost_root, 'log', '-1', '--format=%h %cs']
     try:
         out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE,
@@ -245,7 +254,8 @@ def git_stamp(boost_root, today=None):
         raise GeneratorError(f'cannot read the Boost commit with "{" ".join(cmd)}": {e}')
     commit, _, commit_date = out.stdout.decode('utf-8').strip().partition(' ')
     return {'boostCommit': commit, 'boostDate': commit_date,
-            'generated': (today or date.today()).isoformat()}
+            'generated': (today or date.today()).isoformat(),
+            'dataVersion': DATA_VERSION, 'ref': ref, 'version': version}
 
 
 def scan_examples(boost_root, module_ids):
@@ -363,7 +373,7 @@ def build_data(*, boost_root, levels, lib_deps, test_deps, example_deps, buildab
     return {'stamp': stamp, 'modules': modules, 'edges': edges}
 
 
-def collect_data(boost_root, boostdep, today=None):
+def collect_data(boost_root, boostdep, today=None, ref='develop', version='develop'):
     """Run everything against a real Boost checkout."""
     module_ids = [l.strip() for l in
                   run_boostdep(boostdep, boost_root, '--list-modules').splitlines() if l.strip()]
@@ -387,7 +397,7 @@ def collect_data(boost_root, boostdep, today=None):
         boost_root=boost_root, levels=levels, lib_deps=lib_deps, test_deps=test_deps,
         example_deps=example_deps, buildable=buildable, module_ids=module_ids,
         gitmodules_paths=read_gitmodules_paths(boost_root),
-        stamp=git_stamp(boost_root, today))
+        stamp=git_stamp(boost_root, today, ref, version))
     vprint(f'dropped targets that are not modules: {dropped_tests} test, {dropped_examples} example')
     return data
 
@@ -427,12 +437,66 @@ def parse_data_js(text):
         return None
 
 
+def _json_type(value):
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'bool'
+    if isinstance(value, (int, float)):
+        return 'number'
+    if isinstance(value, str):
+        return 'string'
+    if isinstance(value, list):
+        return 'array'
+    return 'object'
+
+
+def data_shape(data):
+    """Sorted key paths with JSON types, e.g. ``modules[].authors[]:string``.
+
+    Objects use ``.`` and arrays ``[]``; element shapes are the union over
+    all elements.
+    """
+    lines = set()
+
+    def walk(value, path):
+        if path:
+            lines.add(f'{path}:{_json_type(value)}')
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, f'{path}.{k}' if path else k)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v, f'{path}[]')
+
+    walk(data, '')
+    return sorted(lines)
+
+
+def shape_hash(data):
+    """First 12 hex digits of the sha256 of the data shape."""
+    return hashlib.sha256('\n'.join(data_shape(data)).encode('utf-8')).hexdigest()[:12]
+
+
+def check_shape(data):
+    """Raise GeneratorError when the data structure no longer matches DATA_VERSION_HASH."""
+    actual = shape_hash(data)
+    if actual != DATA_VERSION_HASH:
+        raise GeneratorError(f'data structure changed: bump DATA_VERSION and '
+                             f'set DATA_VERSION_HASH = "{actual}"')
+
+
 def payload(data):
-    return {'modules': data['modules'], 'edges': data['edges']}
+    stamp = data.get('stamp')
+    if not isinstance(stamp, dict):
+        stamp = {}
+    return {'modules': data['modules'], 'edges': data['edges'],
+            'stamp': {k: stamp.get(k) for k in ('dataVersion', 'ref', 'version')}}
 
 
 def write_data_js(path, data):
-    """Write data.js unless the payload (modules + edges) is unchanged.
+    """Write data.js unless the payload (modules, edges, data version, ref and
+    version label) is unchanged.
 
     Returns True when the file was written.
     """
@@ -495,15 +559,22 @@ def main(argv=None):
     parser.add_argument('--boost-root', default='.', help='the Boost checkout directory')
     parser.add_argument('--boostdep', default='boostdep', help='path to the boostdep executable')
     parser.add_argument('--output-dir', default='.', help='directory that receives data.js and the libs/*.html redirect stubs')
+    parser.add_argument('--ref', default='develop', help='Git ref the checkout is at (develop or a release tag)')
+    parser.add_argument('--version-label', default='develop', help='version label shown for this data (develop or e.g. 1.91)')
+    parser.add_argument('--output-file', default=None, help='data.js path (default: <output-dir>/data.js)')
+    parser.add_argument('--no-stubs', action='store_true', help='skip the libs/*.html redirect stubs')
     parser.add_argument('-v', '--verbose', action='count', default=0, help='more output')
     parser.add_argument('-q', '--quiet', action='count', default=0, help='less output (opposite of -v)')
     args = parser.parse_args(argv)
     verbose = args.verbose - args.quiet
 
     try:
-        data = collect_data(os.path.abspath(args.boost_root), args.boostdep)
-        written = write_data_js(os.path.join(args.output_dir, 'data.js'), data)
-        stubs = write_redirect_stubs(args.output_dir, [m['id'] for m in data['modules']])
+        data = collect_data(os.path.abspath(args.boost_root), args.boostdep,
+                            ref=args.ref, version=args.version_label)
+        check_shape(data)
+        written = write_data_js(args.output_file or os.path.join(args.output_dir, 'data.js'), data)
+        stubs = 0 if args.no_stubs else write_redirect_stubs(
+            args.output_dir, [m['id'] for m in data['modules']])
     except GeneratorError as e:
         print(f'error: {e}', file=sys.stderr)
         return 1

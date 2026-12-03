@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -198,7 +199,8 @@ def sample_inputs(root):
         buildable={'url'},
         module_ids=FakeTree.MODULES,
         gitmodules_paths=['libs/config', 'libs/core', 'libs/url', 'libs/numeric/conversion', 'tools/x'],
-        stamp={'boostCommit': 'abc', 'boostDate': '2025-01-02', 'generated': '2026-03-04'})
+        stamp={'boostCommit': 'abc', 'boostDate': '2025-01-02', 'generated': '2026-03-04',
+               'dataVersion': main.DATA_VERSION, 'ref': 'develop', 'version': 'develop'})
 
 
 class BuildDataTests(unittest.TestCase):
@@ -275,6 +277,64 @@ class BuildDataTests(unittest.TestCase):
             main.build_data(**inputs)
 
 
+class ShapeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        FakeTree(self.tmp.name)
+        self.data = main.build_data(**sample_inputs(self.tmp.name))
+        repo = os.path.join(self.tmp.name, 'stamp-repo')
+        os.makedirs(repo)
+        env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t',
+                   GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
+        for args in (['init', '-q'], ['commit', '-q', '--allow-empty', '-m', 'x']):
+            subprocess.run(['git', '-C', repo, *args], check=True, env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.data['stamp'] = main.git_stamp(repo)
+
+    def test_shape_lines(self):
+        shape = main.data_shape(self.data)
+        self.assertEqual(shape, sorted(set(shape)))
+        for line in ('stamp:object', 'stamp.boostCommit:string', 'stamp.dataVersion:number',
+                     'stamp.ref:string', 'stamp.version:string', 'modules:array',
+                     'modules[]:object', 'modules[].authors:array', 'modules[].authors[]:string',
+                     'modules[].buildable:bool', 'modules[].level:number', 'edges[].kind:string'):
+            self.assertIn(line, shape)
+
+    def test_fixture_exercises_every_array(self):
+        shape = main.data_shape(self.data)
+        for line in ('modules[].authors[]:string', 'modules[].categories[]:string',
+                     'modules[].stdAlternatives[]:string'):
+            self.assertIn(line, shape)
+
+    def test_shape_ignores_values_and_element_count(self):
+        other = json.loads(json.dumps(self.data))
+        other['modules'][0]['name'] = 'changed'
+        other['edges'] = other['edges'][:1]
+        self.assertEqual(main.shape_hash(other), main.shape_hash(self.data))
+
+    def test_shape_hash_matches_data_version_hash(self):
+        actual = main.shape_hash(self.data)
+        self.assertRegex(actual, r'^[0-9a-f]{12}$')
+        self.assertEqual(actual, main.DATA_VERSION_HASH,
+                         'data structure changed: bump DATA_VERSION and set DATA_VERSION_HASH = '
+                         f'"{actual}"')
+        main.check_shape(self.data)
+
+    def test_added_field_changes_hash_and_fails_check(self):
+        self.data['modules'][0]['homepage'] = 'x'
+        self.assertIn('modules[].homepage:string', main.data_shape(self.data))
+        new = main.shape_hash(self.data)
+        self.assertNotEqual(new, main.DATA_VERSION_HASH)
+        with self.assertRaisesRegex(main.GeneratorError,
+                                    f'bump DATA_VERSION and set DATA_VERSION_HASH = "{new}"'):
+            main.check_shape(self.data)
+
+    def test_type_change_changes_hash(self):
+        self.data['modules'][0]['level'] = 'zero'
+        self.assertNotEqual(main.shape_hash(self.data), main.DATA_VERSION_HASH)
+
+
 class OutputTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -305,7 +365,7 @@ class OutputTests(unittest.TestCase):
             first = f.read()
         os.utime(self.out, (1, 1))
         newer = json.loads(json.dumps(self.data))
-        newer['stamp'] = {'boostCommit': 'zzz', 'boostDate': '2026-01-01', 'generated': '2026-06-06'}
+        newer['stamp'].update({'boostCommit': 'zzz', 'boostDate': '2026-01-01', 'generated': '2026-06-06'})
         self.assertFalse(main.write_data_js(self.out, newer))
         with open(self.out, encoding='utf-8') as f:
             self.assertEqual(f.read(), first)
@@ -319,6 +379,26 @@ class OutputTests(unittest.TestCase):
         self.assertTrue(main.write_data_js(self.out, newer))
         with open(self.out, encoding='utf-8') as f:
             self.assertEqual(main.parse_data_js(f.read()), newer)
+
+    def test_data_version_change_rewrites(self):
+        main.write_data_js(self.out, self.data)
+        newer = json.loads(json.dumps(self.data))
+        newer['stamp']['dataVersion'] += 1
+        self.assertTrue(main.write_data_js(self.out, newer))
+        with open(self.out, encoding='utf-8') as f:
+            self.assertEqual(main.parse_data_js(f.read())['stamp']['dataVersion'],
+                             main.DATA_VERSION + 1)
+
+    def test_ref_or_version_change_rewrites(self):
+        main.write_data_js(self.out, self.data)
+        for key, value in (('ref', 'boost-1.91.0-1'), ('version', '1.91')):
+            newer = json.loads(json.dumps(self.data))
+            newer['stamp'][key] = value
+            self.assertTrue(main.write_data_js(self.out, newer), key)
+
+    def test_null_stamp_in_existing_file_is_rewritten(self):
+        write(self.out, 'window.BOOSTDEP_DATA = {"stamp":null,"modules":[],"edges":[]};\n')
+        self.assertTrue(main.write_data_js(self.out, self.data))
 
     def test_corrupt_existing_file_is_rewritten(self):
         write(self.out, 'garbage')
@@ -361,6 +441,11 @@ class EndToEndTests(unittest.TestCase):
             subprocess.run(['git', '-C', self.root, *args], check=True, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.out = os.path.join(self.tmp.name, 'out')
+        # The fixture's authors/categories are empty, so its shape lacks the
+        # array element lines; the real check is covered by ShapeTests.
+        patcher = mock.patch.object(main, 'check_shape')
+        self.check_shape = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def run_main(self, *extra):
         buf = io.StringIO()
@@ -396,6 +481,39 @@ class EndToEndTests(unittest.TestCase):
             code, _ = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn('boostdep not found', err.getvalue())
+
+    def test_stamp_defaults_and_ref_version_flags(self):
+        self.assertEqual(self.run_main()[0], 0)
+        with open(os.path.join(self.out, 'data.js'), encoding='utf-8') as f:
+            stamp = main.parse_data_js(f.read())['stamp']
+        self.assertEqual((stamp['dataVersion'], stamp['ref'], stamp['version']),
+                         (main.DATA_VERSION, 'develop', 'develop'))
+        code, out = self.run_main('--ref', 'boost-1.91.0-1', '--version-label', '1.91')
+        self.assertEqual(code, 0)
+        self.assertIn('data.js written', out)
+        with open(os.path.join(self.out, 'data.js'), encoding='utf-8') as f:
+            stamp = main.parse_data_js(f.read())['stamp']
+        self.assertEqual((stamp['ref'], stamp['version']), ('boost-1.91.0-1', '1.91'))
+
+    def test_no_stubs_and_output_file(self):
+        target = os.path.join(self.tmp.name, 'elsewhere', 'release.js')
+        code, out = self.run_main('--no-stubs', '--output-file', target)
+        self.assertEqual(code, 0)
+        self.assertIn('0 redirect stubs written', out)
+        self.assertTrue(os.path.isfile(target))
+        self.assertFalse(os.path.exists(os.path.join(self.out, 'data.js')))
+        self.assertFalse(os.path.exists(os.path.join(self.out, 'libs')))
+
+    def test_shape_mismatch_writes_nothing_and_fails(self):
+        self.check_shape.side_effect = main.GeneratorError(
+            'data structure changed: bump DATA_VERSION and set DATA_VERSION_HASH = "abc"')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('error: data structure changed: bump DATA_VERSION', err.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.out, 'data.js')))
+        self.assertFalse(os.path.exists(os.path.join(self.out, 'libs')))
 
 
 class RedirectStubTests(unittest.TestCase):
