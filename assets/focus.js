@@ -8,10 +8,10 @@ const HIDDEN = 'Hidden by your filters or options.';
 
 /**
  * @param {HTMLElement} root the <section id="focus">
- * @param {object} graph from buildGraph()
+ * @param {object} graph from buildGraph(); `setGraph` swaps it and the importance (another Boost version) and re-renders on the next update
  * @param {Map<string, number>} importance from importance()
  * @param {{onSelect: (id: string) => void, onOpenDetails: () => void}} handlers
- * @returns {{update: (state: object) => void}}
+ * @returns {{update: (state: object) => void, setGraph: (graph: object, importance: Map<string, number>) => void}}
  */
 export function createFocus(root, graph, importance, { onSelect, onOpenDetails }) {
   const name = id => moduleName(graph, id);
@@ -154,7 +154,7 @@ export function createFocus(root, graph, importance, { onSelect, onOpenDetails }
 
   function update(state) {
     current = state;
-    const sel = state.selected;
+    const sel = state.selected !== null && graph.modules.has(state.selected) ? state.selected : null;
     if (sel !== lastSel) {
       expanded.deps = false;
       expanded.dependants = false;
@@ -172,5 +172,11 @@ export function createFocus(root, graph, importance, { onSelect, onOpenDetails }
     lastSel = sel;
   }
 
-  return { update };
+  function setGraph(next, nextImportance) {
+    graph = next;
+    importance = nextImportance;
+    key = '';
+  }
+
+  return { update, setGraph };
 }

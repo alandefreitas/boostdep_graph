@@ -48,14 +48,14 @@ function customSample(draw) {
  * @param {HTMLElement} root the <aside id="legend">
  * @param {object} graph from buildGraph()
  * @param {(fn: (state: object) => void) => void} onChange mutate state inside fn (store.change)
- * @param {{onLayout?: () => void, onClose?: (() => void)|null, onLeaveFun?: (() => void)|null}} [handlers]
+ * @param {{onLayout?: () => void, onClose?: (() => void)|null, onLeaveFun?: (() => void)|null, versionEl?: HTMLElement|null}} [handlers]
  *   `onLayout` is called after the panel collapses or expands (the stage size changed); `onClose` adds a close button
- *   to the header (phone drawer); `onLeaveFun` is called by the "Back to normal" link of the fun-mode note.
+ *   to the header (phone drawer); `versionEl` (the Boost version select) is shown at the top of the panel on phones, where the top bar has none; `onLeaveFun` is called by the "Back to normal" link of the fun-mode note.
  * @returns {{update: (state: object, orientation: 'horizontal'|'vertical', fun?: object|null) => void, isModified: () => boolean}}
  *   `update` takes the orientation the graph is drawn in and the fun mode in effect (an entry of FUN, or null); in a fun mode the
  *   layout control is locked and Reset leaves the stored layout choice alone.
  */
-export function createLegend(root, graph, onChange, { onLayout = () => {}, onClose = null, onLeaveFun = null } = {}) {
+export function createLegend(root, graph, onChange, { onLayout = () => {}, onClose = null, onLeaveFun = null, versionEl = null } = {}) {
   const switches = new Map();
   const counts = new Map();
   let inFun = false;
@@ -122,6 +122,12 @@ export function createLegend(root, graph, onChange, { onLayout = () => {}, onClo
   const panel = h('div', 'lg-panel');
   panel.id = 'legend-panel';
   root.append(head, panel);
+  if (versionEl) {
+    const wrap = h('label', 'lg-version');
+    wrap.append(h('span', 'lg-version-label', 'Boost version'), versionEl);
+    versionEl.setAttribute('aria-label', 'Boost version');
+    panel.appendChild(wrap);
+  }
 
   function setCollapsed(v, save = true) {
     root.classList.toggle('collapsed', v);

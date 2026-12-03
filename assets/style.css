@@ -135,7 +135,21 @@ code { font-family: var(--mono); }
 .r-name { font-weight: 600; }
 .r-desc { color: var(--text-dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topbar-right { display: flex; align-items: center; gap: 12px; }
-.stamp { color: var(--text-faint); font-size: 12px; white-space: nowrap; }
+.version {
+  height: 34px;
+  max-width: 120px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.version:hover:not(:disabled) { background: var(--card-2); }
+.version:disabled { cursor: default; opacity: 0.7; }
+.lg-version { display: none; }
 .icon-btn {
   width: 34px;
   height: 34px;
@@ -482,7 +496,10 @@ code { font-family: var(--mono); }
 @media (max-width: 767px) {
   html, body { overscroll-behavior: none; }
   body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-  .subtitle, .stamp { display: none; }
+  .subtitle { display: none; }
+  .topbar-right .version { display: none; }
+  .lg-version { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px 4px; font-size: 13px; font-weight: 600; }
+  .lg-version .version { min-height: 44px; flex: 1; max-width: 55%; font-size: 16px; }
   .topbar { flex-wrap: wrap; gap: 8px 10px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; border-bottom: 0; }
   .brand { flex: 1; }
   .brand h1 { font-size: 17px; white-space: normal; }
@@ -812,3 +829,26 @@ html.fun-christmas {
 .lg-fun-back { margin-left: auto; padding: 0; border: 0; background: none; text-decoration: underline; font-size: 12.5px; }
 .fun-christmas .lg-fun { border: 1px solid rgba(255, 216, 107, .35); background: linear-gradient(90deg, rgba(214, 40, 57, .16), rgba(31, 157, 85, .16)); }
 .fun-christmas .lg-fun-star, .fun-christmas .lg-fun-back { color: #ffd86b; }
+
+/* Boost version switch: nodes glide to the new layout, then for about 3 s the selected library's new dependencies show green and the
+   ones it lost stay as red ghosts, fading out over 6 s. Green and red are chosen per theme (light, dark, and Christmas, which is dark). */
+:root { --diff-add: #138A55; --diff-del: #C8203D; }
+html.dark { --diff-add: #5AD599; --diff-del: #FF6B85; }
+.edges-hi, .edges-glow, .decor { transition: opacity .35s; }
+.sw-moving .decor { opacity: 0; transition: none; }
+.edges-ghost { pointer-events: none; }
+.edges-ghost .edge { opacity: .55; }
+.sw-active .node .shape { transition: opacity .15s, stroke .4s, stroke-width .4s, filter .4s; }
+.node.diff-add .shape, .node.diff-add .star { stroke: var(--diff-add) !important; stroke-width: 3.5 !important; filter: drop-shadow(0 0 4px var(--diff-add)); }
+.edge.diff-add { stroke: var(--diff-add) !important; stroke-width: 1.8; transition: stroke .4s, stroke-width .4s; }
+.node.ghost { pointer-events: none; cursor: default; opacity: .55; }
+.node.ghost .halo { display: none; }
+.node.diff-del .shape, .node.diff-del .star { stroke: var(--diff-del) !important; stroke-width: 2.5 !important; stroke-dasharray: 3 2; }
+.node.diff-del .label { fill: var(--diff-del); }
+.edges-ghost .edge.diff-del { stroke: var(--diff-del); stroke-width: 1.4; stroke-dasharray: 5 3; opacity: .6; }
+/* The marks hold for 3 s, then fade over 6 s (FADE_MS in render.js): ghosts to nothing, green back to the normal colour. */
+.sw-fading .node.ghost, .sw-fading .edges-ghost .edge.diff-del { opacity: 0; transition: opacity 6s; }
+.sw-active.sw-fading .node .shape, .sw-fading .edge { transition: stroke 6s, stroke-width 6s, filter 6s; }
+@media (prefers-reduced-motion: reduce) {
+  .edges-hi, .edges-glow, .decor, .node .shape, .edge.diff-add { transition: none; }
+}

@@ -7,19 +7,87 @@ import { createDetails } from './details.js';
 import { createLegend } from './ui.js';
 import { createFocus } from './focus.js';
 import { h, $ } from './dom.js';
+import { parseVersion, createDataLoader, withoutVersion, stampText, notFoundText, unavailableText, loadFailedText } from './versions.js';
 
-const data = window.BOOSTDEP_DATA;
+// data/versions.js lists the release labels (newest first); develop is implicit. A missing file means no releases.
+const available = Array.isArray(window.BOOSTDEP_VERSIONS) ? window.BOOSTDEP_VERSIONS.map(String) : [];
 
-function setupStamp() {
-  const s = data.stamp;
-  const text = `Boost develop @ ${s.boostCommit}, ${s.boostDate}`;
-  for (const id of ['stamp', 'foot']) {
-    $(id).textContent = text;
-    $(id).title = `Generated ${s.generated}`;
+// One model per version, built the first time it is shown and kept: switching back never refetches or rebuilds it.
+const loader = createDataLoader();
+const modelPromises = new Map();
+const ready = new Map();
+const keyOf = label => label ?? 'develop';
+function loadModel(label) {
+  const key = keyOf(label);
+  let p = modelPromises.get(key);
+  if (!p) {
+    p = loader.get(label).then(data => {
+      const graph = buildGraph(data);
+      const model = { version: label, data, graph, imp: importance(graph) };
+      ready.set(key, model);
+      return model;
+    });
+    modelPromises.set(key, p);
+    p.catch(() => modelPromises.delete(key));
   }
+  return p;
 }
 
-function setupSearch(graph, store, select) {
+// First load: an unknown or failing v= falls back to develop with a notice and is dropped from the URL.
+const asked = parseVersion(location.hash, available);
+let firstVersion = asked.version;
+// Set with a notice from a failed switch so the same notification (which may also change the selection) does not clear it.
+let noticeKeep = false;
+let versionNotice = asked.unknown ? unavailableText(asked.unknown, null) : null;
+const dropVersionFromUrl = () => history.replaceState(null, '', location.pathname + location.search + withoutVersion(location.hash));
+if (asked.unknown) dropVersionFromUrl();
+let firstModel = null;
+if (firstVersion) {
+  try {
+    firstModel = await loadModel(firstVersion);
+  } catch {
+    versionNotice = loadFailedText(firstVersion, null);
+    firstVersion = null;
+    dropVersionFromUrl();
+  }
+}
+firstModel ??= await loadModel(null);
+
+/** Footer text and the picker's tooltip for the shown version. */
+function setupStamp(model) {
+  const s = model.data.stamp;
+  const text = stampText(model.version, s);
+  $('foot').textContent = text;
+  $('foot').title = `Generated ${s.generated}`;
+  $('version').title = text;
+}
+
+/**
+ * Fill the top-bar picker and make a clone of it for the phone legend; picking a version switches it in place.
+ * `sync` shows a version in both (also resets them when a switch failed).
+ */
+function setupVersionPicker(store) {
+  const select = $('version');
+  select.replaceChildren(...['develop', ...available].map(label => {
+    const o = h('option', '', label);
+    o.value = label;
+    return o;
+  }));
+  select.disabled = !available.length;
+  const phone = select.cloneNode(true);
+  phone.id = 'version-legend';
+  const pick = value => store.setVersion(value === 'develop' ? null : value, { push: true });
+  select.addEventListener('change', () => pick(select.value));
+  phone.addEventListener('change', () => pick(phone.value));
+  const sync = version => {
+    select.value = version ?? 'develop';
+    phone.value = select.value;
+    phone.title = select.title;
+  };
+  return { phone, sync };
+}
+
+function setupSearch(getGraph, store, select) {
   const input = $('search');
   const list = $('search-results');
   let items = [];
@@ -35,6 +103,7 @@ function setupSearch(graph, store, select) {
     if (active >= 0) list.children[active].scrollIntoView({ block: 'nearest' });
   };
   const choose = id => {
+    if (!getGraph().modules.has(id)) return;
     input.value = '';
     input.blur();
     close();
@@ -46,6 +115,7 @@ function setupSearch(graph, store, select) {
       items = [];
       return close();
     }
+    const graph = getGraph();
     const score = id => {
       const m = graph.modules.get(id);
       const n = (m.name || '').toLowerCase();
@@ -72,6 +142,7 @@ function setupSearch(graph, store, select) {
   };
 
   input.addEventListener('input', render);
+  const refresh = () => (input.value.trim() ? render() : close());
   input.addEventListener('focus', render);
   input.addEventListener('blur', close);
   input.addEventListener('keydown', e => {
@@ -87,6 +158,7 @@ function setupSearch(graph, store, select) {
       input.blur();
     }
   });
+  const refreshSearch = refresh;
   document.addEventListener('keydown', e => {
     const t = e.target;
     const typing = t instanceof HTMLElement && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName) || (t.tagName === 'INPUT' && !/^(checkbox|radio|button)$/.test(t.type)));
@@ -100,16 +172,33 @@ function setupSearch(graph, store, select) {
       }
     }
   });
+  return { refresh: refreshSearch };
 }
 
 function main() {
-  const graph = buildGraph(data);
-  const store = createStore(graph.modules);
+  // The model on screen; replaced in place when the store switches version (see adopt).
+  let model = firstModel;
+  let graph = model.graph;
+  let imp = model.imp;
+  // Version switches are asked of the store, which resolves them through here: the target version's library ids, or null
+  // (with the reason in versionNotice) when it is not available. The page never reloads.
+  const resolveVersion = async label => {
+    if (label !== null && !available.includes(label)) return null;
+    return (await loadModel(label)).graph.modules;
+  };
+  // Called by the store only when it applies a failed switch, so a superseded request leaves no notice.
+  const onVersionFailed = (label, why) => {
+    versionNotice = (why === 'load' ? loadFailedText : unavailableText)(label, model.version);
+    noticeKeep = true;
+  };
+  const store = createStore(graph.modules, { resolveVersion, onVersionFailed });
   const theme = setupTheme(store);
   let fun = theme.apply(store.state).fun;
-  setupStamp();
+  setupStamp(model);
+  const picker = setupVersionPicker(store);
+  picker.sync(store.state.version);
   const select = id => store.change(s => { s.selected = id; }, { push: true });
-  setupSearch(graph, store, select);
+  const search = setupSearch(() => graph, store, select);
 
   const mq = window.matchMedia('(max-width:767px)');
   let mobileView = 'focus';
@@ -118,7 +207,6 @@ function main() {
   const stageHidden = () => mq.matches && mobileView === 'focus';
 
   let view = null;
-  const imp = importance(graph);
   // Aspect of the window, not of the stage: the stage narrows when the details panel docks beside it.
   const isPortrait = () => window.innerHeight > window.innerWidth;
   const effectiveLayout = () => fun?.orientation ?? store.state.layout ?? (isPortrait() ? 'vertical' : 'horizontal');
@@ -131,11 +219,13 @@ function main() {
     view.setLayout(layout(graph, { orientation }), orientation);
     return true;
   };
-  const legend = createLegend($('legend'), graph, fn => store.change(fn), {
+  const makeLegend = () => createLegend($('legend'), graph, fn => store.change(fn), {
     onLayout: () => view?.relayout(),
     onClose: () => setDrawer(false),
     onLeaveFun: () => theme.leaveFun(),
+    versionEl: picker.phone,
   });
+  let legend = makeLegend();
   // Width the docked (in-flow) details panel takes from the stage, gap included: added back so the grid ignores the panel.
   const dockedWidth = () => {
     const d = $('details');
@@ -161,6 +251,27 @@ function main() {
     onSelect: select,
     onOpenDetails: () => { peek = false; paintSheet(); syncInset(); },
   });
+
+  /**
+   * Show the model of the version the store switched to, in place: every view that derives from the data is pointed at it
+   * (the legend is rebuilt, as its counts and marker rows come from the data) and the graph glides to the new layout.
+   * The stage hidden on a phone has nothing to animate or highlight.
+   */
+  const adopt = (next, state) => {
+    const refocus = document.activeElement === picker.phone;
+    model = next;
+    graph = next.graph;
+    imp = next.imp;
+    setupStamp(model);
+    view.setGraph(graph, layout(graph, { orientation }), imp, { state, animate: !stageHidden(), highlight: !stageHidden() });
+    details.setGraph(graph);
+    focusView.setGraph(graph, imp);
+    search.refresh();
+    $('legend').replaceChildren();
+    legend = makeLegend();
+    if (refocus) picker.phone.focus({ preventScroll: true });
+    versionNotice = null;
+  };
 
   // Returns whether the graph's reserved inset changed (setInset has then already re-framed the selection).
   const syncInset = () => {
@@ -273,32 +384,41 @@ function main() {
       fun = themed.fun;
       view.setDecor(fun, false);
     }
+    const nextModel = ready.get(keyOf(state.version));
+    const switched = nextModel !== undefined && nextModel !== model;
+    if (switched) adopt(nextModel, state);
+    picker.sync(state.version);
     const live = !stageHidden();
     const reoriented = live && applyOrientation();
     if (live && reoriented) view.update(state);
     else if (themed.changed && live) view.setDecor(fun, true, state);
-    else if (live) view.update(state);
+    else if (live && !switched) view.update(state);
     details.update(state);
     focusView.update(state);
     syncInset();
     legend.update(state, stageHidden() ? effectiveLayout() : orientation, fun);
     $('m-legend').classList.toggle('modified', legend.isModified());
+    if (state.selected !== lastSelected && lastSelected !== undefined && !noticeKeep) versionNotice = null;
+    noticeKeep = false;
     if (state.notFound) {
       const f = state.filters;
-      notice.textContent = `Library not found: "${state.notFound}". ${f.categories || f.cxxstd ? 'Showing the overview.' : 'Showing all libraries.'}`;
+      notice.textContent = notFoundText(model.version, state.notFound, f.categories || f.cxxstd ? 'Showing the overview.' : 'Showing all libraries.');
+      notice.hidden = false;
+    } else if (versionNotice) {
+      notice.textContent = versionNotice;
       notice.hidden = false;
     } else notice.hidden = true;
     if (state.selected !== lastSelected) {
       if (!stageHidden()) {
         if (state.selected) view.focus(state.selected);
-        else if (lastSelected !== undefined) view.fit(true);
+        else if (lastSelected !== undefined && !switched) view.fit(true);
       }
       lastSelected = state.selected;
     }
   });
 
   // Debug hook for the browser console and manual checks; the app itself never reads it.
-  window.bdg = { graph, store, view };
+  window.bdg = { get graph() { return graph; }, store, view };
 }
 
 main();

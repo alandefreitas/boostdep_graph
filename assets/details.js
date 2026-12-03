@@ -4,7 +4,7 @@ import { h, moduleName, stdClass, stdLabel, BADGES, KIND_OPTION, enabledKinds } 
 
 /**
  * @param {HTMLElement} root the <aside>
- * @param {object} graph from buildGraph()
+ * @param {object} graph from buildGraph(); `setGraph` swaps it (another Boost version) and re-renders on the next update
  * @param {{onSelect: (id: string) => void, onClose: () => void, onToggleFolded?: (folded: boolean) => void}} handlers
  *   `onToggleFolded` runs after the panel folds to its rail or opens again
  */
@@ -154,8 +154,12 @@ export function createDetails(root, graph, { onSelect, onClose, onToggleFolded }
   }
 
   return {
+    setGraph(next) {
+      graph = next;
+      shownKey = '';
+    },
     update(state) {
-      const sel = state.selected;
+      const sel = state.selected !== null && graph.modules.has(state.selected) ? state.selected : null;
       root.hidden = !sel;
       if (!sel) {
         shownKey = '';

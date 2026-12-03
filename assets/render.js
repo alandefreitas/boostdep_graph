@@ -1,13 +1,20 @@
 // Hand-written SVG renderer: builds the DOM once, then only toggles classes and attributes.
 import { relationMap, extraNeeds, extraDependants, visibleModules, maxImportance, viewSet, REL_OPTION } from './graph.js';
-import { h, el, diamondGeom, badgeGeom, stdClass, stdLabel, BADGES, enabledKinds } from './dom.js';
+import { h, el, diamondGeom, badgeGeom, stdClass, stdLabel, BADGES, KIND_OPTION, enabledKinds } from './dom.js';
 import { addOrnaments, sizeOrnaments } from './fun.js';
 import { createControls } from './controls.js';
+import { diffGraphs, edgeKey, parseEdgeKey } from './diff.js';
 
 const MIN_R = 4.5;
 const LABEL_PX = 10.5;
 const MAX_K = 6;
 const CLICK_SLOP = 4;
+const MOVE_MS = 400;
+const HIGHLIGHT_MS = 3000;
+// How long the switch marks take to fade out; the 6s transitions under .sw-fading in style.css must match.
+const FADE_MS = 6000;
+const GHOST_OPACITY = 0.55;
+const ease = t => (t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2);
 // Options for the view buttons' "has no dependencies" check: every relation on, no test or example extras, no filters.
 const ALL_RELS = { deps: true, tdeps: true, rdeps: true, trdeps: true, tests: false, examples: false };
 
@@ -17,6 +24,10 @@ const ALL_RELS = { deps: true, tdeps: true, rdeps: true, trdeps: true, tests: fa
  * @property {(state: object) => void} update repaint classes, sizes and edges for a store state
  * @property {() => void} relayout recompute the grid from the stage size and redraw (also the decorations)
  * @property {(layout: Map<string, {x: number, y: number}>, orientation: 'horizontal'|'vertical') => void} setLayout swap the layout, re-place everything and refit or refocus
+ * @property {(graph: object, layout: Map<string, {x: number, y: number}>, importance: Map<string, number>, opts?: {state?: object, animate?: boolean, highlight?: boolean, moveMs?: number, highlightMs?: number}) => void} setGraph
+ *   show another version's graph in place: nodes glide to their new positions, new libraries and edges fade in, missing ones fade out. The marks are about the
+ *   selected library: its new highlighted edges and newly related libraries show green, and the highlighted edges and related libraries it lost stay as red
+ *   ghosts, for `highlightMs` (3 s), then fade out over 6 s. With nothing selected only added (green) and removed (red) libraries are marked. The camera does not move. `animate` false jumps to the end state; `highlight` false skips the marks. A new call cancels the old one cleanly.
  * @property {(mode: object|null, redraw?: boolean, state?: object|null) => void} setDecor switch the fun-mode decorations (a FUN entry or null);
  *   `redraw` false only stores the mode (stage hidden); `state` is the state the redraw should show
  * @property {(v: number|{right?: number, bottom?: number}) => boolean} setInset reserve space under an overlaid panel or sheet; true when it changed
@@ -38,7 +49,7 @@ const ALL_RELS = { deps: true, tdeps: true, rdeps: true, trdeps: true, tests: fa
  * @returns {GraphView}
  */
 export function createGraphView(svg, graph, layout, importance, orientation = 'horizontal', dockedWidth = () => 0) {
-  const maxImp = maxImportance(importance) || 1;
+  let maxImp = maxImportance(importance) || 1;
   const host = svg.parentElement;
   const tooltip = host.querySelector('#tooltip');
 
@@ -58,6 +69,7 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
   let decorAvoid = [];
   let buildDecor = () => {};
   function computeGrid() {
+    pos.clear();
     gx0 = Infinity; gx1 = -Infinity; gy0 = Infinity; gy1 = -Infinity;
     for (const p of layout.values()) {
       gx0 = Math.min(gx0, p.x); gx1 = Math.max(gx1, p.x);
@@ -94,6 +106,7 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
   const gDecorMid = el('g', { class: 'decor decor-mid' }, viewport);
   const gGlow = el('g', { class: 'edges-glow' }, viewport);
   const gHi = el('g', { class: 'edges-hi' }, viewport);
+  const gGhost = el('g', { class: 'edges-ghost' }, viewport);
   const gNodes = el('g', { class: 'nodes' }, viewport);
   const gDecorFront = el('g', { class: 'decor decor-front' }, viewport);
 
@@ -127,32 +140,33 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
   };
 
   const dCache = new Map();
-  function pathD(a, b) {
-    const key = `${a}|${b}`;
-    let d = dCache.get(key);
-    if (d) return d;
-    const p = pos.get(a);
-    const q = pos.get(b);
+  function curve(p, q) {
     const [u0, v0, u1, v1] = vertical ? [p.y, p.x, q.y, q.x] : [p.x, p.y, q.x, q.y];
     const du = u1 - u0;
     const tiny = Math.abs(du) < 1;
     const c = tiny ? 70 : du / 2;
     const pt = (u, v) => (vertical ? `${v},${u}` : `${u},${v}`);
-    d = `M${pt(u0, v0)}C${pt(u0 + c, v0)} ${pt(u1 - (tiny ? -70 : c), v1)} ${pt(u1, v1)}`;
+    return `M${pt(u0, v0)}C${pt(u0 + c, v0)} ${pt(u1 - (tiny ? -70 : c), v1)} ${pt(u1, v1)}`;
+  }
+  function pathD(a, b) {
+    const key = `${a}|${b}`;
+    let d = dCache.get(key);
+    if (d) return d;
+    d = curve(pos.get(a), pos.get(b));
     dCache.set(key, d);
     return d;
   }
 
-  const bgEdges = [];
+  function makeEdge(from, to) {
+    return { from, to, path: el('path', { d: pathD(from, to), class: 'edge' }, gBg), cls: 'edge' };
+  }
+  let bgEdges = [];
   for (const id of graph.order) {
-    for (const to of graph.out.get(id).lib) {
-      const path = el('path', { d: pathD(id, to), class: 'edge' }, gBg);
-      bgEdges.push({ from: id, to, path, cls: 'edge' });
-    }
+    for (const to of graph.out.get(id).lib) bgEdges.push(makeEdge(id, to));
   }
 
   const nodes = new Map();
-  for (const id of graph.order) {
+  function makeNode(id) {
     const m = graph.modules.get(id);
     const p = pos.get(id);
     const g = el('g', { class: 'node', transform: `translate(${p.x},${p.y})` }, gNodes);
@@ -164,7 +178,16 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
     const badges = BADGES.map(b => ({ ...b, u: el('use', { href: `#${b.sym}`, class: 'badge' }, body) }));
     const label = el('text', { class: 'label' }, g);
     label.textContent = m.name || id;
-    nodes.set(id, { id, m, g, body, halo, circle, diamond, badges, label, cls: '', r: 0, s: 1, alt: Boolean(m.stdAlternatives?.length), off: false });
+    const nd = { id, m, g, body, halo, circle, diamond, badges, label, cls: '', r: 0, s: 1, alt: Boolean(m.stdAlternatives?.length), off: false, dx: p.x, dy: p.y };
+    nodes.set(id, nd);
+    return nd;
+  }
+  for (const id of graph.order) makeNode(id);
+  // Put a node at (x, y) in graph units; dx/dy are where it is drawn now (differs from pos while a version switch moves it).
+  function place(nd, x, y) {
+    nd.g.setAttribute('transform', `translate(${x},${y})`);
+    nd.dx = x;
+    nd.dy = y;
   }
 
   // ---- camera ----
@@ -523,6 +546,10 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
 
   // ---- state -> DOM ----
   let lastState = null;
+  // Set while the diff highlight of a version switch is showing: the libraries and edges the new version added.
+  let activeDiff = null;
+  // The highlighted edges (and their fun-theme glow copies) drawn by the last rebuildEdges(), so a version switch can move them with their nodes.
+  let hiPaths = [];
   function update(state) {
     lastState = state;
     const o = state.options;
@@ -555,6 +582,7 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
       else if (shown) parts.push(`rel-${shown}`, 'rel');
       else if (sel) parts.push('dim');
       if (alt) parts.push('alt');
+      if (activeDiff?.addedNodes.has(nd.id)) parts.push('diff-add');
       const cls = parts.join(' ');
       if (cls !== nd.cls) { nd.g.setAttribute('class', cls); nd.cls = cls; }
       if (r !== nd.r || nd.altShown !== alt) {
@@ -615,9 +643,10 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
         else if (isOneOf(rt, 'self', 'rdep', 'trdep') && isOneOf(rf, 'rdep', 'trdep')) kind = 'trdep';
         if (kind && o[REL_OPTION[kind]]) {
           cls = 'edge off';
-          hi.push({ from: e.from, to: e.to, cls: `edge hi-${kind}` });
+          hi.push({ from: e.from, to: e.to, key: edgeKey('lib', e.from, e.to), cls: `edge hi-${kind}` });
         } else cls = 'edge dim';
       }
+      if (activeDiff?.addedEdges.has(edgeKey('lib', e.from, e.to))) cls += ' diff-add';
       if (cls !== e.cls) { e.path.setAttribute('class', cls); e.cls = cls; }
     }
     for (const kind of enabledKinds(o)) {
@@ -630,9 +659,9 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
             const need = id === sel && needs[kind].direct.has(to);
             const dependant = needs[kind].rdeps.has(id) && isOneOf(rt, 'self', 'rdep', 'trdep');
             if (!need && !dependant) continue;
-            hi.push({ from: id, to, cls: `edge x-${kind} ${need ? 'hi-x' : 'hi-xr'}` });
+            hi.push({ from: id, to, key: edgeKey(kind, id, to), cls: `edge x-${kind} ${need ? 'hi-x' : 'hi-xr'}` });
           } else {
-            hi.push({ from: id, to, cls: `edge x-${kind} faint-x` });
+            hi.push({ from: id, to, key: edgeKey(kind, id, to), cls: `edge x-${kind} faint-x` });
           }
         }
       }
@@ -641,7 +670,7 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
       const all = needs[kind].all;
       for (const e of bgEdges) {
         if (all.has(e.from) && all.has(e.to) && visible.has(e.from) && visible.has(e.to)) {
-          hi.push({ from: e.from, to: e.to, cls: `edge x-${kind} hi-x` });
+          hi.push({ from: e.from, to: e.to, key: edgeKey('lib', e.from, e.to), cls: `edge x-${kind} hi-x` });
         }
       }
     }
@@ -650,10 +679,12 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
     const frag = document.createDocumentFragment();
     // Fun themes get a wide, faint copy under each highlighted edge: a baked glow with no filter to re-raster while panning.
     const glow = decorMode ? document.createDocumentFragment() : null;
+    hiPaths = [];
     for (const e of hi) {
       const d = pathD(e.from, e.to);
-      frag.appendChild(el('path', { d, class: e.cls }));
-      glow?.appendChild(el('path', { d, class: e.cls }));
+      const cls = activeDiff?.addedEdges.has(e.key) ? `${e.cls} diff-add` : e.cls;
+      hiPaths.push({ from: e.from, to: e.to, key: e.key, cls: e.cls, path: frag.appendChild(el('path', { d, class: cls })) });
+      if (glow) hiPaths.push({ from: e.from, to: e.to, key: e.key, cls: e.cls, path: glow.appendChild(el('path', { d, class: cls })) });
     }
     gHi.appendChild(frag);
     if (glow) gGlow.appendChild(glow);
@@ -697,11 +728,12 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
   }
 
   function relayout() {
+    endSwitch(false);
     computeGrid();
     dCache.clear();
     for (const nd of nodes.values()) {
       const p = pos.get(nd.id);
-      nd.g.setAttribute('transform', `translate(${p.x},${p.y})`);
+      place(nd, p.x, p.y);
     }
     for (const e of bgEdges) e.path.setAttribute('d', pathD(e.from, e.to));
     if (lastState) update(lastState);
@@ -729,8 +761,246 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
     return true;
   }
 
+  // ---- version switch: move, fade, highlight ----
+  let swRaf = 0;
+  let swTimer = 0;
+  let ghostEdges = [];
+  const ghostNodes = new Map();
+  // Removed libraries and edges unrelated to the selection: they fade out during the move and are gone when it ends.
+  const fadeNodes = new Map();
+  const fadeEdges = [];
+  const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+  function dropFaded() {
+    for (const nd of fadeNodes.values()) nd.g.remove();
+    fadeNodes.clear();
+    for (const e of fadeEdges) e.path.remove();
+    fadeEdges.length = 0;
+  }
+
+  function removeGhosts() {
+    dropFaded();
+    for (const nd of ghostNodes.values()) nd.g.remove();
+    ghostNodes.clear();
+    for (const e of ghostEdges) e.path.remove();
+    ghostEdges = [];
+    svg.classList.remove('sw-fading', 'sw-active');
+  }
+
+  /** Stop a running switch where it is: no timers, no ghosts, no marks, no half-faded elements. Nodes keep their current place. */
+  function endSwitch(repaint) {
+    cancelAnimationFrame(swRaf);
+    clearTimeout(swTimer);
+    swRaf = 0;
+    swTimer = 0;
+    svg.classList.remove('sw-moving');
+    for (const nd of nodes.values()) nd.g.style.opacity = '';
+    for (const e of bgEdges) e.path.style.opacity = '';
+    removeGhosts();
+    const marked = activeDiff !== null;
+    activeDiff = null;
+    if (marked && repaint && lastState) update(lastState);
+  }
+
+  /**
+   * Show another version's graph in place. The camera is left alone; see GraphView.setGraph.
+   */
+  function setGraph(nextGraph, nextLayout, nextImportance, { state = lastState, animate = true, highlight = true, moveMs = MOVE_MS, highlightMs = HIGHLIGHT_MS } = {}) {
+    endSwitch(true);
+    svg.classList.add('sw-active');
+    const diff = diffGraphs(graph, nextGraph);
+    // The marks are about the selected library: what the old view showed around it (its related libraries and highlighted edges)
+    // against what the new view shows. Changes elsewhere in Boost just glide, fade in or fade out, unmarked.
+    const related = () => new Set([...nodes.values()].filter(nd => nd.cls.split(' ').includes('rel')).map(nd => nd.id));
+    const oldRelated = related();
+    const oldHiKeys = new Set(hiPaths.map(h => h.key));
+    const sel = state?.selected ?? null;
+    const marksNode = id => (sel === null ? true : oldRelated.has(id));
+    graph = nextGraph;
+    layout = nextLayout;
+    importance = nextImportance;
+    maxImp = maxImportance(importance) || 1;
+    hideTooltip();
+    dCache.clear();
+    computeGrid();
+
+    // Removed libraries: a red ghost when the old view related them to the selection (or nothing is selected); else they fade out.
+    for (const id of diff.removedNodes) {
+      const nd = nodes.get(id);
+      nodes.delete(id);
+      nd.g.setAttribute('class', ['node', 'ghost', ...nd.cls.split(' ').filter(c => c.startsWith('std-'))].join(' '));
+      (marksNode(id) ? ghostNodes : fadeNodes).set(id, nd);
+    }
+    const moving = [];
+    const added = [];
+    for (const id of graph.order) {
+      const m = graph.modules.get(id);
+      let nd = nodes.get(id);
+      if (nd) {
+        nd.m = m;
+        nd.alt = Boolean(m.stdAlternatives?.length);
+        nd.label.textContent = m.name || id;
+        moving.push({ nd, fx: nd.dx, fy: nd.dy, to: pos.get(id) });
+      } else {
+        nd = makeNode(id);
+        if (decorMode) addOrnaments(nd);
+        nd.label.style.display = 'none';
+        nd.labelShown = false;
+        added.push(nd);
+      }
+    }
+
+    // The colour each library edge had in the old version (orange/blue around the selection), so a removed one keeps it while it moves.
+    const oldHiClass = new Map(hiPaths.filter(h => h.key.startsWith('lib:')).map(h => [`${h.from}>${h.to}`, h.cls]));
+    const oldEdges = new Map(bgEdges.map(e => [`${e.from}>${e.to}`, e]));
+    const addedEdges = [];
+    bgEdges = [];
+    for (const id of graph.order) {
+      for (const to of graph.out.get(id).lib) {
+        const key = `${id}>${to}`;
+        let e = oldEdges.get(key);
+        if (e) oldEdges.delete(key);
+        else {
+          e = makeEdge(id, to);
+          if (diff.addedEdges.has(edgeKey('lib', id, to))) addedEdges.push(e);
+        }
+        bgEdges.push(e);
+      }
+    }
+    // Removed edges stay as ghosts when the current options would have shown them (a hidden kind stays hidden),
+    // and only when the old view highlighted them around the selection; the others fade out during the move.
+    const o = state?.options ?? {};
+    const showsGhost = (kind, from, to) => {
+      const touches = sel !== null && (from === sel || to === sel);
+      if (kind === 'lib') return o.background !== false || touches;
+      return Boolean(o[KIND_OPTION[kind]]) && (sel === null || touches);
+    };
+    const endpointShown = id => ghostNodes.has(id) || fadeNodes.has(id) || nodes.has(id);
+    const marksEdge = key => sel !== null && oldHiKeys.has(key);
+    for (const e of oldEdges.values()) {
+      if (!showsGhost('lib', e.from, e.to) || !endpointShown(e.from) || !endpointShown(e.to)) e.path.remove();
+      else if (!marksEdge(edgeKey('lib', e.from, e.to))) fadeEdges.push({ from: e.from, to: e.to, path: e.path });
+      else {
+        e.path.setAttribute('class', oldHiClass.get(`${e.from}>${e.to}`) ?? 'edge');
+        gGhost.appendChild(e.path);
+        ghostEdges.push({ from: e.from, to: e.to, path: e.path });
+      }
+    }
+    for (const key of diff.removedEdges) {
+      const { kind, from, to } = parseEdgeKey(key);
+      if (kind === 'lib' || !marksEdge(key) || !showsGhost(kind, from, to) || !endpointShown(from) || !endpointShown(to)) continue;
+      ghostEdges.push({ from, to, path: el('path', { class: `edge x-${kind} faint-x` }, gGhost) });
+    }
+
+    lastState = state;
+    update(state);
+    computeFit();
+
+    // Green marks: with a selection, the highlighted edges new in this version and the libraries newly related to it;
+    // with none, only the libraries this version added.
+    const newRelated = related();
+    const marks = {
+      addedNodes: new Set(sel === null ? diff.addedNodes : [...newRelated].filter(id => id !== sel && (diff.addedNodes.has(id) || !oldRelated.has(id)))),
+      addedEdges: new Set(sel === null ? [] : hiPaths.map(h => h.key).filter(k => diff.addedEdges.has(k))),
+    };
+    const nodeAt = id => nodes.get(id) ?? ghostNodes.get(id) ?? fadeNodes.get(id);
+    const setEdgeD = e => {
+      const a = nodeAt(e.from);
+      const b = nodeAt(e.to);
+      if (a && b) e.path.setAttribute('d', curve({ x: a.dx, y: a.dy }, { x: b.dx, y: b.dy }));
+    };
+    const ghostsOnly = [...ghostNodes.values()];
+
+    function startHighlight() {
+      swRaf = 0;
+      for (const m of moving) place(m.nd, m.to.x, m.to.y);
+      for (const e of bgEdges) {
+        e.path.setAttribute('d', pathD(e.from, e.to));
+        e.path.style.opacity = '';
+      }
+      for (const nd of nodes.values()) nd.g.style.opacity = '';
+      for (const nd of ghostNodes.values()) nd.g.style.opacity = '';
+      for (const e of ghostEdges) {
+        setEdgeD(e);
+        e.path.style.opacity = '';
+      }
+      for (const h of hiPaths) {
+        setEdgeD(h);
+        h.path.style.opacity = '';
+      }
+      dropFaded();
+      svg.classList.remove('sw-moving');
+      settle();
+      if (!highlight) return removeGhosts();
+      activeDiff = marks;
+      for (const nd of ghostNodes.values()) nd.g.classList.add('diff-del');
+      for (const e of ghostEdges) e.path.setAttribute('class', `${e.path.getAttribute('class')} diff-del`);
+      update(lastState);
+      swTimer = setTimeout(endHighlight, highlightMs);
+    }
+    function endHighlight() {
+      activeDiff = null;
+      if (reducedMotion()) {
+        update(lastState);
+        return removeGhosts();
+      }
+      // Fade the marks out slowly: the same elements drop their green class under a long stroke transition (an update()
+      // would rebuild the highlighted edges and snap them back), while the red ghosts fade to nothing.
+      svg.classList.add('sw-fading');
+      for (const nd of nodes.values()) {
+        if (!nd.cls.split(' ').includes('diff-add')) continue;
+        nd.cls = nd.cls.split(' ').filter(c => c !== 'diff-add').join(' ');
+        nd.g.setAttribute('class', nd.cls);
+      }
+      for (const e of bgEdges) {
+        if (!e.cls.split(' ').includes('diff-add')) continue;
+        e.cls = e.cls.split(' ').filter(c => c !== 'diff-add').join(' ');
+        e.path.setAttribute('class', e.cls);
+      }
+      for (const h of hiPaths) h.path.classList.remove('diff-add');
+      swTimer = setTimeout(removeGhosts, FADE_MS + 30);
+    }
+
+    if (!animate || reducedMotion() || !moveMs) {
+      startHighlight();
+      return;
+    }
+    svg.classList.add('sw-moving');
+    for (const nd of added) nd.g.style.opacity = '0';
+    for (const e of addedEdges) e.path.style.opacity = '0';
+    // Highlighted edges stay in colour and follow their nodes; the ones the new version added fade in like the rest.
+    const movingHi = hiPaths;
+    const addedHi = movingHi.filter(h => diff.addedEdges.has(h.key));
+    for (const h of addedHi) h.path.style.opacity = '0';
+    const t0 = performance.now();
+    const frame = now => {
+      const t = Math.min(1, Math.max(0, (now - t0) / moveMs));
+      const k2 = ease(t);
+      for (const m of moving) place(m.nd, m.fx + (m.to.x - m.fx) * k2, m.fy + (m.to.y - m.fy) * k2);
+      for (const nd of added) nd.g.style.opacity = String(k2);
+      for (const e of addedEdges) e.path.style.opacity = String(k2);
+      for (const nd of ghostsOnly) nd.g.style.opacity = String(1 - k2 * (1 - GHOST_OPACITY));
+      for (const nd of fadeNodes.values()) nd.g.style.opacity = String(1 - k2);
+      for (const e of fadeEdges) {
+        setEdgeD(e);
+        e.path.style.opacity = String(1 - k2);
+      }
+      for (const e of bgEdges) setEdgeD(e);
+      for (const h of movingHi) setEdgeD(h);
+      for (const h of addedHi) h.path.style.opacity = String(k2);
+      for (const e of ghostEdges) {
+        setEdgeD(e);
+        e.path.style.opacity = String(1 - k2 * (1 - GHOST_OPACITY));
+      }
+      if (t < 1) swRaf = requestAnimationFrame(frame);
+      else startHighlight();
+    };
+    frame(t0);
+  }
+
   /** Swap the grid (new layout() result and its orientation), re-place everything and refit or refocus. */
   function setLayout(next, nextOrientation) {
+    endSwitch(false);
     layout = next;
     vertical = nextOrientation === 'vertical';
     ctl.paintIcons(vertical);
@@ -758,6 +1028,7 @@ export function createGraphView(svg, graph, layout, importance, orientation = 'h
   api.relayout = relayout;
   api.setDecor = setDecor;
   api.setLayout = setLayout;
+  api.setGraph = setGraph;
   api.setInset = setInset;
   // Debug/test hooks (not used by the app): label-placement stats and a synchronous settle().
   api.stats = stats;
