@@ -1,0 +1,1 @@
+window.BOOSTDEP_VERSIONS = ["1.92"];
