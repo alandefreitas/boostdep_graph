@@ -169,6 +169,15 @@ class ScanExamplesTests(unittest.TestCase):
         self.assertEqual(got['url'], {'core', 'config', 'numeric~conversion', 'newlib'})
         self.assertEqual(got['core'], set())
 
+    def test_old_depinst_without_dep_path_parameter(self):
+        dest = os.path.join(self.tmp.name, 'tools', 'boostdep', 'depinst')
+        shutil.rmtree(dest)
+        shutil.copytree(os.path.join(FIXTURES, 'depinst_old'), dest)
+        got, dropped = main.scan_examples(self.tmp.name, FakeTree.MODULES)
+        self.assertEqual(dropped, 1)
+        self.assertEqual(got['url'], {'core', 'config', 'numeric~conversion', 'newlib'})
+        self.assertEqual(got['core'], set())
+
     def test_restores_cwd_and_argv(self):
         cwd, argv0 = os.getcwd(), sys.argv[0]
         main.scan_examples(self.tmp.name, FakeTree.MODULES)

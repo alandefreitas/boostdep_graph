@@ -245,7 +245,7 @@ class OrchestrationTest(unittest.TestCase):
 
     def test_default_floor_renders_nothing_below_first_version(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with mock.patch.object(releases, 'FIRST_VERSION', '1.92'), contextlib.redirect_stdout(out):
             code = releases.cli(['--data-dir', self.d])
         self.assertEqual(code, 0)
         self.assertEqual(self.calls, ['boost-1.94.0', 'boost-1.93.0', 'boost-1.92.0-1'])

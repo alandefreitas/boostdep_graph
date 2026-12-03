@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import html
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -274,6 +275,10 @@ def scan_examples(boost_root, module_ids):
     spec.loader.exec_module(depinst)
     depinst.verbose = -1
 
+    scan_args = [EXAMPLE_DIRS]
+    if 'dep_path' in inspect.signature(depinst.scan_module_dependencies).parameters:
+        scan_args.append([])
+
     known = set(module_ids)
     result = {}
     dropped = 0
@@ -289,7 +294,7 @@ def scan_examples(boost_root, module_ids):
                   if p not in listed)
         for m in module_ids:
             deps = {}
-            depinst.scan_module_dependencies(m.replace('~', '/'), x, gm, deps, EXAMPLE_DIRS, [])
+            depinst.scan_module_dependencies(m.replace('~', '/'), x, gm, deps, *scan_args)
             found = {d.replace('/', '~') for d in deps}
             result[m] = found & known
             dropped += len(found - known)

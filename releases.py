@@ -17,7 +17,7 @@ from collections import Counter
 import main
 
 BOOST_URL = 'https://github.com/boostorg/boost.git'
-FIRST_VERSION = '1.92'
+FIRST_VERSION = '1.77'
 
 TAG_RE = re.compile(r'^boost-(\d+)\.(\d+)\.(\d+)(?:-(\d+))?$')
 LABEL_RE = re.compile(r'^(\d+)\.(\d+)$')
