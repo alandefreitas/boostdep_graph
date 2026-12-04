@@ -64,6 +64,9 @@ jobs:
       - name: Build Boostdep
         working-directory: boost
         run: |
+          # A cached boost/ comes from a run that already did "Symlink tools", and b2 fails on the
+          # duplicate projects (libs/quickbook -> ../tools/quickbook). Drop those links; the step below makes them again.
+          find libs -maxdepth 1 -type l -lname '../tools/*' -print -delete
           cd tools/build
           ./bootstrap.sh
           b2_executable=$(pwd)/b2
