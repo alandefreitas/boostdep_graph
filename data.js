@@ -1,5 +1,5 @@
 window.BOOSTDEP_DATA = {
-"stamp":{"boostCommit":"35412b0e9c","boostDate":"2026-12-28","generated":"2026-12-28","dataVersion":1,"ref":"develop","version":"develop"},
+"stamp":{"boostCommit":"e4e29bb636","boostDate":"2026-12-29","generated":"2026-12-29","dataVersion":1,"ref":"develop","version":"develop"},
 "modules":[
 {"id":"accumulators","name":"Accumulators","level":18,"cxxstd":"03","cxxstdInferred":false,"authors":["Eric Niebler"],"description":"Framework for incremental calculation, and collection of statistical accumulators.","categories":["Math"],"buildable":false,"tool":false,"proposed":false,"deprecated":false,"stdAlternatives":[]},
 {"id":"algorithm","name":"Algorithm","level":10,"cxxstd":"03","cxxstdInferred":false,"authors":["Marshall Clow"],"description":"A collection of useful generic algorithms.","categories":["Algorithms"],"buildable":false,"tool":false,"proposed":false,"deprecated":false,"stdAlternatives":["<algorithm>"]},
@@ -952,7 +952,6 @@ window.BOOSTDEP_DATA = {
 {"from":"heap","to":"type_traits","kind":"lib"},
 {"from":"heap","to":"container","kind":"test"},
 {"from":"heap","to":"mpl","kind":"test"},
-{"from":"heap","to":"smart_ptr","kind":"test"},
 {"from":"heap","to":"test","kind":"test"},
 {"from":"histogram","to":"format","kind":"example"},
 {"from":"histogram","to":"config","kind":"lib"},
@@ -1241,7 +1240,6 @@ window.BOOSTDEP_DATA = {
 {"from":"math","to":"mp11","kind":"test"},
 {"from":"math","to":"mpl","kind":"test"},
 {"from":"math","to":"multiprecision","kind":"test"},
-{"from":"math","to":"regex","kind":"test"},
 {"from":"math","to":"test","kind":"test"},
 {"from":"math","to":"type_traits","kind":"test"},
 {"from":"metaparse","to":"rational","kind":"example"},
