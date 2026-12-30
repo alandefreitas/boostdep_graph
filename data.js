@@ -1,5 +1,5 @@
 window.BOOSTDEP_DATA = {
-"stamp":{"boostCommit":"e4e29bb636","boostDate":"2026-12-29","generated":"2026-12-29","dataVersion":1,"ref":"develop","version":"develop"},
+"stamp":{"boostCommit":"765a8f6a8a","boostDate":"2026-12-30","generated":"2026-12-30","dataVersion":1,"ref":"develop","version":"develop"},
 "modules":[
 {"id":"accumulators","name":"Accumulators","level":18,"cxxstd":"03","cxxstdInferred":false,"authors":["Eric Niebler"],"description":"Framework for incremental calculation, and collection of statistical accumulators.","categories":["Math"],"buildable":false,"tool":false,"proposed":false,"deprecated":false,"stdAlternatives":[]},
 {"id":"algorithm","name":"Algorithm","level":10,"cxxstd":"03","cxxstdInferred":false,"authors":["Marshall Clow"],"description":"A collection of useful generic algorithms.","categories":["Algorithms"],"buildable":false,"tool":false,"proposed":false,"deprecated":false,"stdAlternatives":["<algorithm>"]},
@@ -1801,6 +1801,7 @@ window.BOOSTDEP_DATA = {
 {"from":"redis","to":"json","kind":"example"},
 {"from":"redis","to":"asio","kind":"lib"},
 {"from":"redis","to":"assert","kind":"lib"},
+{"from":"redis","to":"charconv","kind":"lib"},
 {"from":"redis","to":"config","kind":"lib"},
 {"from":"redis","to":"core","kind":"lib"},
 {"from":"redis","to":"mp11","kind":"lib"},
